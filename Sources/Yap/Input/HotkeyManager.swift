@@ -21,20 +21,19 @@ final class HotkeyManager {
     private var commandBinding: KeyBinding = .commandDefault
 
     // Dictation hold/tap/double-tap state.
-    private var isDown = false
-    private var sessionActive = false
-    private var locked = false
-    private var ignoreNextUp = false
-    private var pressDownTime: Date?
-    private var lastDownTime: Date?
-    private var pendingCancelTimer: Timer?
-    private let holdThreshold: TimeInterval = 0.35
-    private let doubleTapWindow: TimeInterval = 0.5
+    private let gesture = HotkeyGesture()
 
     // Command Mode hold state.
     private var commandDown = false
 
     var isInstalled: Bool { tap != nil }
+
+    init() {
+        gesture.onStart = { [weak self] in self?.onStart?() }
+        gesture.onStop = { [weak self] in self?.onStop?() }
+        gesture.onCancel = { [weak self] in self?.onCancel?() }
+        gesture.onLock = { [weak self] in self?.onLock?() }
+    }
 
     func setKey(_ binding: KeyBinding) {
         dictationBinding = binding
@@ -49,14 +48,7 @@ final class HotkeyManager {
     }
 
     private func resetState() {
-        isDown = false
-        sessionActive = false
-        locked = false
-        ignoreNextUp = false
-        pressDownTime = nil
-        lastDownTime = nil
-        pendingCancelTimer?.invalidate()
-        pendingCancelTimer = nil
+        gesture.reset()
     }
 
     func start() {
@@ -160,16 +152,7 @@ final class HotkeyManager {
     }
 
     private func dictationPressed(_ pressed: Bool, isRepeat: Bool) {
-        if isRepeat { return }
-        if pressed {
-            guard !isDown else { return }
-            isDown = true
-            keyDown()
-        } else {
-            guard isDown else { return }
-            isDown = false
-            keyUp()
-        }
+        gesture.setPressed(pressed, isRepeat: isRepeat)
     }
 
     private func commandPressed(_ pressed: Bool) {
@@ -182,56 +165,6 @@ final class HotkeyManager {
             commandDown = false
             onCommandStop?()
         }
-    }
-
-    // MARK: - Dictation hold / tap / double-tap
-
-    private func keyDown() {
-        let now = Date()
-        let isDoubleTap = lastDownTime.map { now.timeIntervalSince($0) <= doubleTapWindow } ?? false
-        lastDownTime = now
-        pendingCancelTimer?.invalidate(); pendingCancelTimer = nil
-
-        if locked {
-            locked = false
-            sessionActive = false
-            ignoreNextUp = true
-            onStop?()
-            return
-        }
-        if isDoubleTap {
-            if !sessionActive { sessionActive = true; onStart?() }
-            locked = true
-            onLock?()
-            return
-        }
-        if !sessionActive { sessionActive = true; onStart?() }
-        pressDownTime = now
-    }
-
-    private func keyUp() {
-        if ignoreNextUp { ignoreNextUp = false; return }
-        guard sessionActive, !locked else { return }
-
-        let duration = Date().timeIntervalSince(pressDownTime ?? Date())
-        if duration >= holdThreshold {
-            sessionActive = false
-            onStop?()
-        } else {
-            schedulePendingCancel()
-        }
-    }
-
-    private func schedulePendingCancel() {
-        pendingCancelTimer?.invalidate()
-        let timer = Timer(timeInterval: doubleTapWindow, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            self.sessionActive = false
-            self.pendingCancelTimer = nil
-            self.onCancel?()
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        pendingCancelTimer = timer
     }
 }
 

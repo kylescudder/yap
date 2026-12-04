@@ -17,12 +17,17 @@ final class HistoryStore: ObservableObject {
     private let maxEntries = 200
     private let fileURL: URL
 
-    private init() {
+    private convenience init() {
         let dir = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Yap", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        fileURL = dir.appendingPathComponent("history.json")
+        self.init(fileURL: dir.appendingPathComponent("history.json"))
+    }
+
+    /// Opens the store backed by `fileURL`. `shared` uses Application Support; tests use a temp file.
+    init(fileURL: URL) {
+        self.fileURL = fileURL
         load()
     }
 
