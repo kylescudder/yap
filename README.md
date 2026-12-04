@@ -135,7 +135,15 @@ swift build
 ./Scripts/run.sh         # build a signed app bundle and launch it
 ./Scripts/build-app.sh   # build without launching
 ./Scripts/reset.sh       # clean first-run permission test
+swift test               # unit tests
 ```
+
+`swift test` covers the snippet, history, and settings stores, the dictation output policy, and
+hotkey hold/tap/double-tap timing with fake engines and a manual clock. Pull requests that change
+Swift code run it in the **macOS unit tests** job, which fails on any skipped test or if fewer
+tests ran than its `MINIMUM_TESTS` floor. Microphone, Accessibility, and Input Monitoring
+permissions, WhisperKit and Foundation Models output, and insertion into other apps still need a
+manual check on a real Mac.
 
 On first launch, grant Microphone, Accessibility, and Input Monitoring. Then hold the default
 Right Shift binding to dictate, double-tap for hands-free mode, or hold Right Option for Command
