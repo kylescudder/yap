@@ -1,95 +1,26 @@
 #!/usr/bin/env python3
-"""End-to-end check of the built Linux daemon over a private D-Bus session.
+"""End-to-end checks of the built daemon's settings, snippets and state handling over D-Bus.
 
-Run inside `dbus-run-session` after `cargo build --locked --bins`. The daemon gets
-throwaway XDG directories, so no real state, model, microphone or desktop is used.
+Run through `run.py` inside `dbus-run-session` after `cargo build --locked --bins`.
 """
 import json
-import os
-import pathlib
-import signal
-import stat
 import subprocess
-import tempfile
 import time
 import unittest
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-TARGET = ROOT / "target" / "debug"
-SERVICE = "com.yap.Yap"
-PATH = "/com/yap/Yap/Dictation"
-INTERFACE = "com.yap.Yap.Dictation1"
+from harness import SERVICE, TARGET, DaemonTestCase
 
 
-class DaemonJourney(unittest.TestCase):
+class DaemonJourney(DaemonTestCase):
     def setUp(self):
-        if "DBUS_SESSION_BUS_ADDRESS" not in os.environ:
-            self.skipTest("run under dbus-run-session")
-        self.tmp = tempfile.TemporaryDirectory()
-        base = pathlib.Path(self.tmp.name)
-        runtime = base / "runtime"
-        runtime.mkdir(mode=0o700)
-        self.state_file = base / "data" / "yap" / "state.json"
-        self.env = {
-            **os.environ,
-            "HOME": str(base / "home"),
-            "XDG_DATA_HOME": str(base / "data"),
-            "XDG_CONFIG_HOME": str(base / "config"),
-            "XDG_CACHE_HOME": str(base / "cache"),
-            "XDG_RUNTIME_DIR": str(runtime),
-        }
-        self.daemon = None
+        super().setUp()
         self.start_daemon()
-
-    def tearDown(self):
-        self.stop_daemon()
-        self.tmp.cleanup()
-
-    def start_daemon(self):
-        self.daemon = subprocess.Popen(
-            [str(TARGET / "yapd")], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-        )
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            if self.daemon.poll() is not None:
-                self.fail(f"yapd exited early:\n{self.daemon.stdout.read()}")
-            if subprocess.run(["busctl", "--user", "status", SERVICE], capture_output=True).returncode == 0:
-                return
-            time.sleep(0.1)
-        self.fail("yapd never claimed com.yap.Yap on the session bus")
-
-    def stop_daemon(self):
-        if self.daemon and self.daemon.poll() is None:
-            self.daemon.send_signal(signal.SIGTERM)
-            self.assertEqual(self.daemon.wait(timeout=10), 0, "yapd should exit cleanly on SIGTERM")
-        if self.daemon:
-            self.daemon.stdout.close()
-        self.daemon = None
-
-    def call(self, method, signature="", *args, ok=True):
-        command = ["busctl", "--user", "--json=short", "call", SERVICE, PATH, INTERFACE, method]
-        if signature:
-            command += [signature, *map(str, args)]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
-        if not ok:
-            self.assertNotEqual(result.returncode, 0, f"{method} should be rejected")
-            return result.stderr
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)["data"]
-
-    def state(self):
-        return json.loads(self.call("Data")[0])
-
-    def yapctl(self, *args):
-        result = subprocess.run([str(TARGET / "yapctl"), *args], env=self.env, capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout
 
     def test_settings_and_snippets_persist_across_a_daemon_restart(self):
         self.assertIn("phase: idle", self.yapctl("status"))
-        self.assertEqual(self.yapctl("cancel").strip().lower(), "idle")
+        self.assertEqual(self.yapctl("cancel").lower(), "idle")
 
-        initial = self.state()
+        initial = self.data()
         self.assertEqual(initial["settings"]["cleanup_intensity"], "medium")
         self.assertEqual(initial["snippets"], [])
 
@@ -99,20 +30,69 @@ class DaemonJourney(unittest.TestCase):
         error = self.call("UpdateSettings", "s", json.dumps({**settings, "duck_level": 2}), ok=False)
         self.assertIn("duck_level", error)
 
-        self.call("SaveSnippet", "tss", 0, "my address", "1 Example Street")
-        saved = json.loads(self.call("SaveSnippet", "tss", 0, "sign off", "Cheers, Kyle")[0])
+        self.save_snippet("my address", "1 Example Street")
+        saved = self.save_snippet("sign off", "Cheers, Kyle")
         self.assertEqual([s["trigger"] for s in saved["snippets"]], ["my address", "sign off"])
         address = next(s for s in saved["snippets"] if s["trigger"] == "my address")
         after_remove = json.loads(self.call("RemoveSnippet", "t", address["id"])[0])
         self.assertEqual([s["trigger"] for s in after_remove["snippets"]], ["sign off"])
 
-        self.assertEqual(stat.S_IMODE(self.state_file.stat().st_mode), 0o600)
+        self.assert_private(self.state_file)
         self.stop_daemon()
         self.start_daemon()
 
-        restored = self.state()
+        restored = self.data()
         self.assertEqual(restored["settings"], settings)
         self.assertEqual([(s["trigger"], s["expansion"]) for s in restored["snippets"]], [("sign off", "Cheers, Kyle")])
+
+    def test_snippet_edits_are_validated_and_rejections_change_nothing(self):
+        saved = self.save_snippet("sign off", "Cheers")
+        snippet_id = saved["snippets"][0]["id"]
+
+        self.assertIn("must not be empty", self.call("SaveSnippet", "tss", 0, "   ", "text", ok=False))
+        self.assertIn("must not be empty", self.call("SaveSnippet", "tss", 0, "trigger", "", ok=False))
+        self.assertIn("unknown snippet id", self.call("SaveSnippet", "tss", snippet_id + 100, "x", "y", ok=False))
+        self.assertIn("unknown snippet id", self.call("RemoveSnippet", "t", snippet_id + 100, ok=False))
+
+        edited = json.loads(self.call("SaveSnippet", "tss", snippet_id, "  sign off  ", "  Best wishes  ")[0])
+        self.assertEqual(
+            [(s["id"], s["trigger"], s["expansion"]) for s in edited["snippets"]],
+            [(snippet_id, "sign off", "Best wishes")],
+        )
+        self.assertEqual(self.data()["snippets"], edited["snippets"])
+
+    def test_unknown_hotkey_actions_are_rejected_without_changing_state(self):
+        error = self.call("Edge", "sb", "shout", "true", ok=False)
+        self.assertIn("unknown action", error)
+        self.assertEqual(self.session(), {"phase": "idle", "action": "", "locked": False, "last_error": ""})
+        self.assertEqual(self.records("pw-record"), [], "a rejected edge must not open the microphone")
+
+
+class CorruptStateJourney(DaemonTestCase):
+    def test_daemon_refuses_to_start_on_corrupt_state_and_leaves_it_untouched(self):
+        self.state_file.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        corrupt = b'{"version":1,"settings":'
+        self.state_file.write_bytes(corrupt)
+        self.state_file.chmod(0o600)
+
+        log = self.daemon_log.open("w", encoding="utf-8")
+        daemon = subprocess.Popen([str(TARGET / "yapd")], env=self.env, stdout=log, stderr=subprocess.STDOUT)
+        log.close()
+        try:
+            returncode = daemon.wait(timeout=15)
+        finally:
+            if daemon.poll() is None:
+                daemon.kill()
+                daemon.wait()
+
+        self.assertNotEqual(returncode, 0, "yapd must not run on top of unreadable state")
+        time.sleep(0.2)
+        self.assertNotEqual(
+            subprocess.run(["busctl", "--user", "status", SERVICE], capture_output=True).returncode,
+            0,
+            "yapd must not claim the bus name with unreadable state",
+        )
+        self.assertEqual(self.state_file.read_bytes(), corrupt, "yapd must never overwrite unreadable state")
 
 
 if __name__ == "__main__":

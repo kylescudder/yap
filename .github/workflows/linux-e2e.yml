@@ -24,14 +24,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes dbus-daemon systemd
-      - name: Build the daemon and control CLI
-        run: cargo build --locked --bins --manifest-path Linux/Cargo.toml
-      - name: Drive yapd over a private session bus
+      - name: Check committed tests are not skipped or placeholders
+        run: python3 Linux/e2e/test_guard.py hygiene
+      - name: Run the Rust unit tests
         run: |
           set -o pipefail
           mkdir -p artifacts/e2e-ci
-          dbus-run-session -- python3 Linux/e2e/daemon_journey.py -v 2>&1 | tee artifacts/e2e-ci/run.log
-      - name: Save the run log
+          cargo test --locked --workspace --manifest-path Linux/Cargo.toml 2>&1 | tee artifacts/e2e-ci/cargo-test.log
+          python3 Linux/e2e/test_guard.py cargo-count --minimum 49 artifacts/e2e-ci/cargo-test.log
+      - name: Build the daemon and control CLI
+        run: cargo build --locked --bins --manifest-path Linux/Cargo.toml
+      - name: Drive yapd through dictation journeys over a private session bus
+        env:
+          YAP_E2E_ARTIFACTS: ${{ github.workspace }}/artifacts/e2e-ci/tests
+        run: |
+          set -o pipefail
+          dbus-run-session -- python3 Linux/e2e/run.py 2>&1 | tee artifacts/e2e-ci/run.log
+      - name: Save the test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
