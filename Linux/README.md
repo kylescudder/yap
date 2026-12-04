@@ -27,10 +27,34 @@ production `PKGBUILD` consumes an immutable checksummed GitHub archive, keeps CU
 installs all three user services. The disposable feasibility probe remains under `Prototypes/` and
 is not packaged.
 
-## End-to-end check
+## Tests
 
-`cargo build --locked --bins --manifest-path Linux/Cargo.toml && dbus-run-session -- python3 Linux/e2e/daemon_journey.py -v`
-starts the built `yapd` on a private session bus with throwaway XDG directories. It drives
-`yapctl` and the `com.yap.Yap.Dictation1` interface through status, settings validation and
-snippet add/remove, then restarts the daemon to prove state persists with `0600` permissions.
-No model, microphone or desktop is needed. Pull requests run it in the **E2E tests** job.
+`cargo test --locked --workspace --manifest-path Linux/Cargo.toml` runs the unit tests for the
+session machine, store, output policy, and process adapters.
+
+The end-to-end suite drives the built daemon:
+
+```sh
+cargo build --locked --bins --manifest-path Linux/Cargo.toml
+dbus-run-session -- python3 Linux/e2e/run.py
+```
+
+Each test starts the real `yapd` on a private session bus with throwaway XDG directories and sends
+hotkey edges through the real `yapctl`. The daemon's `PATH` contains only the stand-ins in
+`e2e/fake_tool.py`, which replace the external programs it launches: `pw-record`, the
+`whisper-server` and `llama-server` loopback servers, `wtype`, `wl-copy`/`wl-paste`, and `hyprctl`.
+The journeys cover hold, quick-tap cancel, hands-free, and Command Mode dictation, plus cleanup,
+snippet expansion, insertion and its clipboard fallback, history persistence, and capture,
+model, transcription, and insertion failures. No microphone, model, compositor, or real clipboard
+is used, so real speech recognition, language-model quality, and insertion into real applications
+remain manual release checks (see [PARITY.md](PARITY.md)).
+
+The model servers use fixed loopback ports 19401 and 19402. Stop a running daemon
+(`systemctl --user stop yap.service`) before running the suite locally; the tests fail with that
+message if the ports are busy.
+
+`run.py` fails if any test fails, is skipped, or if fewer tests ran than its `MINIMUM_TESTS`
+floor. `e2e/test_guard.py hygiene` rejects committed ignored, skipped, or placeholder tests, and
+`e2e/test_guard.py cargo-count` enforces a floor on passing Rust tests. Raise both floors when adding
+tests. Pull requests run all of this in the **E2E tests** job and upload per-test daemon and
+stand-in logs.
