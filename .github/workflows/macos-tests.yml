@@ -6,6 +6,7 @@ on:
       - 'Sources/**'
       - 'Tests/**'
       - 'Package.swift'
+      - 'Package.resolved'
       - '.github/workflows/macos-tests.yml'
   push:
     branches:
@@ -14,6 +15,7 @@ on:
       - 'Sources/**'
       - 'Tests/**'
       - 'Package.swift'
+      - 'Package.resolved'
       - '.github/workflows/macos-tests.yml'
   workflow_dispatch:
 
@@ -44,7 +46,8 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p artifacts/macos
-          swift test 2>&1 | tee artifacts/macos/swift-test.log
+          # Build exactly the committed Package.resolved; fails if it no longer satisfies Package.swift.
+          swift test --force-resolved-versions 2>&1 | tee artifacts/macos/swift-test.log
       - name: Check no tests were lost or skipped
         env:
           MINIMUM_TESTS: '26'
