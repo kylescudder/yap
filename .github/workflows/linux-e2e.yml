@@ -31,7 +31,7 @@ jobs:
           set -o pipefail
           mkdir -p artifacts/e2e-ci
           cargo test --locked --workspace --manifest-path Linux/Cargo.toml 2>&1 | tee artifacts/e2e-ci/cargo-test.log
-          python3 Linux/e2e/test_guard.py cargo-count --minimum 49 artifacts/e2e-ci/cargo-test.log
+          python3 Linux/e2e/test_guard.py cargo-count --minimum 56 artifacts/e2e-ci/cargo-test.log
       - name: Build the daemon and control CLI
         run: cargo build --locked --bins --manifest-path Linux/Cargo.toml
       - name: Drive yapd through dictation journeys over a private session bus
