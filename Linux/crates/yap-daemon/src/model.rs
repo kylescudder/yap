@@ -1,6 +1,7 @@
 //! Installation and discovery of Yap's pinned local speech and language models.
 
 use std::{
+    fmt::Write as _,
     fs::File,
     io::{BufReader, Read},
     path::{Path, PathBuf},
@@ -168,7 +169,11 @@ fn verify_blocking(path: &Path, expected_sha256: &str) -> Result<bool, RuntimeEr
         }
         digest.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", digest.finalize()) == expected_sha256)
+    let mut actual_sha256 = String::with_capacity(64);
+    for byte in digest.finalize() {
+        write!(actual_sha256, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    Ok(actual_sha256 == expected_sha256)
 }
 
 fn model_path(spec: ModelSpec) -> PathBuf {
