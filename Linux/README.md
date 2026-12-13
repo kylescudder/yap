@@ -54,7 +54,8 @@ The model servers use fixed loopback ports 19401 and 19402. Stop a running daemo
 message if the ports are busy.
 
 `run.py` fails if any test fails, is skipped, or if fewer tests ran than its `MINIMUM_TESTS`
-floor. `e2e/test_guard.py hygiene` rejects committed ignored, skipped, or placeholder tests, and
-`e2e/test_guard.py cargo-count` enforces a floor on passing Rust tests. Raise both floors when adding
-tests. Pull requests run all of this in the **E2E tests** job and upload per-test daemon and
+floor. `e2e/test_guard.py hygiene` rejects committed ignored, skipped, or placeholder tests and
+end-to-end tests outside a `*_journey.py` file. `e2e/test_guard.py cargo-count` enforces a floor on
+passing Rust tests and fails unless every `#[test]` under `crates/` ran, so a new test is checked
+without editing the floor. Raise the floors occasionally to the current counts. Pull requests run all of this in the **E2E tests** job and upload per-test daemon and
 stand-in logs.

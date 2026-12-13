@@ -67,6 +67,10 @@ def pw_record(arguments):
         print("pw-record: no default source", file=sys.stderr)
         return 1
 
+    # Exit straight from the handler: setting a threading.Event from a signal handler can
+    # deadlock while the main thread is inside Event.wait(), so capture would never stop.
+    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     write_pid("pw-record")
     exit_when_parent_exits()
     frames = 0 if mode == "header-only" else SAMPLE_RATE // 2
@@ -81,12 +85,8 @@ def pw_record(arguments):
             )
         )
 
-    stopped = threading.Event()
-    signal.signal(signal.SIGINT, lambda *_: stopped.set())
-    signal.signal(signal.SIGTERM, lambda *_: stopped.set())
-    while not stopped.wait(0.05):
-        pass
-    return 0
+    while True:
+        time.sleep(0.05)
 
 
 # Local model servers ---------------------------------------------------------------------------

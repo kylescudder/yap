@@ -2,11 +2,12 @@
 """Guards against silently lost Linux test coverage.
 
     python3 Linux/e2e/test_guard.py hygiene
-        Fails if committed tests are ignored, skipped or left as placeholders.
+        Fails if committed tests are ignored, skipped or left as placeholders, or if an end-to-end
+        test sits in a file that run.py does not discover.
 
     python3 Linux/e2e/test_guard.py cargo-count --minimum N cargo-test.log
         Fails unless the saved `cargo test` output reports at least N passed tests, with none
-        failed, ignored or filtered out.
+        failed, ignored or filtered out, and unless every `#[test]` in the crates actually ran.
 """
 import argparse
 import pathlib
@@ -26,6 +27,10 @@ FORBIDDEN = {
     ),
 }
 
+RUST_TEST = re.compile(r"^\s*#\[(?:tokio::)?test(?:\(.*\))?\]", re.MULTILINE)
+PYTHON_TEST = re.compile(r"^\s*def test\w*\(", re.MULTILINE)
+SECTION = re.compile(r"^\s*(?P<kind>Running|Doc-tests) ", re.MULTILINE)
+
 RESULT = re.compile(
     r"^test result: (?P<status>\w+)\. (?P<passed>\d+) passed; (?P<failed>\d+) failed; "
     r"(?P<ignored>\d+) ignored; \d+ measured; (?P<filtered>\d+) filtered out",
@@ -43,18 +48,38 @@ def hygiene():
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if forbidden.search(line):
                     offences.append(f"{path.relative_to(LINUX)}:{number}: {line.strip()}")
+    for path in sorted((LINUX / "e2e").rglob("*.py")):
+        if not path.name.endswith("_journey.py") and PYTHON_TEST.search(path.read_text(encoding="utf-8")):
+            offences.append(f"{path.relative_to(LINUX)}: defines tests but run.py only discovers *_journey.py")
     for offence in offences:
-        print(f"skipped or placeholder test: {offence}", file=sys.stderr)
+        print(f"skipped, placeholder or undiscovered test: {offence}", file=sys.stderr)
     if not offences:
-        print("test hygiene: no ignored, skipped or placeholder tests")
+        print("test hygiene: no ignored, skipped, placeholder or undiscovered tests")
     return 1 if offences else 0
+
+
+def source_test_count():
+    return sum(
+        len(RUST_TEST.findall(path.read_text(encoding="utf-8")))
+        for path in (LINUX / "crates").rglob("*.rs")
+        if "target" not in path.parts
+    )
 
 
 def cargo_count(minimum, log):
     output = pathlib.Path(log).read_text(encoding="utf-8", errors="replace")
-    results = [match.groupdict() for match in RESULT.finditer(output)]
+    sections = [(match.start(), match["kind"]) for match in SECTION.finditer(output)]
+    results = []
+    for match in RESULT.finditer(output):
+        kinds = [kind for start, kind in sections if start < match.start()]
+        results.append({**match.groupdict(), "doc": bool(kinds) and kinds[-1] == "Doc-tests"})
     totals = {key: sum(int(result[key]) for result in results) for key in ("passed", "failed", "ignored", "filtered")}
-    print(f"cargo test: {totals['passed']} passed, {totals['failed']} failed, {totals['ignored']} ignored")
+    ran = sum(int(result["passed"]) for result in results if not result["doc"])
+    declared = source_test_count()
+    print(
+        f"cargo test: {totals['passed']} passed, {totals['failed']} failed, {totals['ignored']} ignored; "
+        f"{ran} of {declared} #[test] functions in the crates ran"
+    )
     problems = []
     if not results:
         problems.append("no `test result:` lines found")
@@ -64,6 +89,11 @@ def cargo_count(minimum, log):
         problems.append(f"{totals['ignored']} tests were ignored")
     if totals["filtered"]:
         problems.append(f"{totals['filtered']} tests were filtered out")
+    if ran != declared:
+        problems.append(
+            f"{declared} #[test] functions are declared but {ran} ran; a test is outside the module tree, "
+            "behind a cfg that CI does not enable, or the log is incomplete"
+        )
     if totals["passed"] < minimum:
         problems.append(f"only {totals['passed']} tests passed; expected at least {minimum}")
     for problem in problems:

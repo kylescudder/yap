@@ -27,8 +27,11 @@ class DaemonJourney(DaemonTestCase):
         settings = {"cleanup_intensity": "high", "audio_mode": "lower", "duck_level": 0.3, "trim_courtesy": False}
         updated = json.loads(self.call("UpdateSettings", "s", json.dumps(settings))[0])
         self.assertEqual(updated["settings"], settings)
+        # Each change is committed to disk before it is acknowledged, not only by a later write.
+        self.assertEqual(json.loads(self.state_file.read_text())["settings"], settings)
         error = self.call("UpdateSettings", "s", json.dumps({**settings, "duck_level": 2}), ok=False)
         self.assertIn("duck_level", error)
+        self.assertEqual(json.loads(self.state_file.read_text())["settings"], settings)
 
         self.save_snippet("my address", "1 Example Street")
         saved = self.save_snippet("sign off", "Cheers, Kyle")

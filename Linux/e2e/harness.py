@@ -271,5 +271,5 @@ def process_alive(pid):
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8") as status:
             return status.read().split(")")[-1].split()[0] != "Z"
-    except FileNotFoundError:
-        return False
+    except (FileNotFoundError, ProcessLookupError):
+        return False  # exited between the signal check and reading its status
