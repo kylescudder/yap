@@ -50,15 +50,20 @@ jobs:
           MINIMUM_TESTS: '26'
         run: |
           python3 - <<'PY'
-          import os, re, sys
+          import os, pathlib, re, sys
           log = open("artifacts/macos/swift-test.log", encoding="utf-8", errors="replace").read()
           runs = re.findall(r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?", log)
           if not runs:
               sys.exit("no XCTest summary found")
           ran, skipped, failed = (int(value or 0) for value in runs[-1])
           minimum = int(os.environ["MINIMUM_TESTS"])
-          print(f"swift test: {ran} ran, {failed} failed, {skipped} skipped (minimum {minimum})")
-          if failed or skipped or ran < minimum:
+          # Every XCTest method under Tests/ must run, so a file outside the test target is caught.
+          declared = sum(
+              len(re.findall(r"^\s*func test\w*\(\)", path.read_text(encoding="utf-8"), re.MULTILINE))
+              for path in pathlib.Path("Tests").rglob("*.swift")
+          )
+          print(f"swift test: {ran} ran, {failed} failed, {skipped} skipped (minimum {minimum}, declared {declared})")
+          if failed or skipped or ran < minimum or ran != declared:
               sys.exit("macOS test coverage check failed")
           PY
       - name: Save the test log
