@@ -195,6 +195,59 @@ fn data_home() -> PathBuf {
 mod tests {
     use super::*;
 
+    fn verification_fixture() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "yap-model-verification-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn verifies_known_model_digests_across_read_boundaries() {
+        let path = verification_fixture();
+        let vectors: &[(&[u8], &str)] = &[
+            (
+                b"",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                b"abc",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                &vec![0_u8; 65_537],
+                "3266304f31be278d06c3bd3eb9aa3e00c59bedec0a890de466568b0b90b0e01f",
+            ),
+        ];
+        for (contents, expected) in vectors {
+            std::fs::write(&path, contents).expect("write fixture");
+            assert!(verify_blocking(&path, expected).expect("verify fixture"));
+        }
+        std::fs::remove_file(path).expect("remove fixture");
+    }
+
+    #[test]
+    fn rejects_corrupt_and_truncated_model_files() {
+        let path = verification_fixture();
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for contents in [b"abd".as_slice(), b"ab", b""] {
+            std::fs::write(&path, contents).expect("write fixture");
+            assert!(!verify_blocking(&path, expected).expect("verify fixture"));
+        }
+        std::fs::remove_file(path).expect("remove fixture");
+    }
+
+    #[test]
+    fn reports_unreadable_model_files() {
+        let path = verification_fixture();
+        let error = verify_blocking(&path, MODEL_SHA256).expect_err("missing file must fail");
+        assert!(error.0.contains("could not read model for verification"));
+    }
+
     #[test]
     fn pinned_model_path_is_content_addressed() {
         let path = default_path();
