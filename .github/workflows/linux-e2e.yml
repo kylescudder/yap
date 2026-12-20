@@ -1,4 +1,4 @@
-name: Linux E2E
+name: E2E
 
 on:
   pull_request:
@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   e2e:
-    name: E2E tests
+    name: E2E
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
