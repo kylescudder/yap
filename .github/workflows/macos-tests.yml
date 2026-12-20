@@ -1,4 +1,4 @@
-name: macOS tests
+name: CI (macOS)
 
 on:
   pull_request:
@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   test:
-    name: macOS unit tests
+    name: Check (macOS)
     # Same image as the release job: the app needs the macOS 26 SDK (Foundation Models).
     runs-on: macos-26
     timeout-minutes: 30

@@ -57,5 +57,5 @@ message if the ports are busy.
 floor. `e2e/test_guard.py hygiene` rejects committed ignored, skipped, or placeholder tests and
 end-to-end tests outside a `*_journey.py` file. `e2e/test_guard.py cargo-count` enforces a floor on
 passing Rust tests and fails unless every `#[test]` under `crates/` ran, so a new test is checked
-without editing the floor. Raise the floors occasionally to the current counts. Pull requests run all of this in the **E2E tests** job and upload per-test daemon and
+without editing the floor. Raise the floors occasionally to the current counts. Pull requests run all of this in the **E2E** job and upload per-test daemon and
 stand-in logs.
