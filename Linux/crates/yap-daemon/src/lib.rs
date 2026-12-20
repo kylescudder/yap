@@ -371,6 +371,147 @@ mod tests {
         assert_eq!(statuses.borrow().clone(), status);
     }
 
+    /// Records calls and fails the configured operations, to exercise coordinator recovery.
+    #[derive(Debug, Default)]
+    struct ScriptedRuntime {
+        calls: Mutex<Vec<String>>,
+        failing_process_runs: std::sync::atomic::AtomicUsize,
+        fail_discard: bool,
+    }
+
+    #[async_trait]
+    impl PipelineRuntime for ScriptedRuntime {
+        async fn start_capture(&self, action: Action) -> Result<(), RuntimeError> {
+            self.calls.lock().await.push(format!("start:{action:?}"));
+            Ok(())
+        }
+
+        async fn discard_capture(&self) -> Result<(), RuntimeError> {
+            self.calls.lock().await.push("discard".to_owned());
+            if self.fail_discard {
+                return Err(RuntimeError("capture did not stop".to_owned()));
+            }
+            Ok(())
+        }
+
+        async fn stop_and_process(&self, action: Action) -> Result<(), RuntimeError> {
+            self.calls.lock().await.push(format!("process:{action:?}"));
+            let remaining = self
+                .failing_process_runs
+                .fetch_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |runs| runs.checked_sub(1),
+                )
+                .is_ok();
+            if remaining {
+                return Err(RuntimeError("transcription server rejected audio".to_owned()));
+            }
+            Ok(())
+        }
+    }
+
+    const QUICK_CONFIG: SessionConfig = SessionConfig {
+        hold_threshold_ms: 0,
+        double_tap_window_ms: 20,
+    };
+
+    async fn wait_for_idle(coordinator: &Arc<Coordinator>) -> Status {
+        for _ in 0..200 {
+            let status = coordinator.status().await;
+            if status.phase == Phase::Idle {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("coordinator never returned to idle");
+    }
+
+    #[tokio::test]
+    async fn pipeline_failure_is_published_and_cleared_by_the_next_success() {
+        let runtime = Arc::new(ScriptedRuntime {
+            failing_process_runs: 1.into(),
+            ..ScriptedRuntime::default()
+        });
+        let coordinator = Coordinator::with_config(runtime.clone(), QUICK_CONFIG);
+        let mut statuses = coordinator.subscribe();
+
+        coordinator.edge(Action::Dictation, true).await.expect("capture starts");
+        coordinator.edge(Action::Dictation, false).await.expect("processing starts");
+        let failed = wait_for_idle(&coordinator).await;
+        assert_eq!(
+            failed.last_error.as_deref(),
+            Some("transcription server rejected audio")
+        );
+        statuses.mark_unchanged();
+
+        coordinator.edge(Action::Dictation, true).await.expect("a new capture is accepted");
+        assert_eq!(coordinator.status().await.last_error, None);
+        statuses.changed().await.expect("the cleared error is published");
+        coordinator.edge(Action::Dictation, false).await.expect("processing starts");
+        assert_eq!(wait_for_idle(&coordinator).await.last_error, None);
+        assert_eq!(
+            *runtime.calls.lock().await,
+            ["start:Dictation", "process:Dictation", "start:Dictation", "process:Dictation"]
+        );
+    }
+
+    #[tokio::test]
+    async fn quick_tap_expiry_discards_the_capture_without_processing() {
+        let runtime = Arc::new(ScriptedRuntime::default());
+        let coordinator = Coordinator::with_config(
+            runtime.clone(),
+            SessionConfig {
+                hold_threshold_ms: 60_000,
+                double_tap_window_ms: 20,
+            },
+        );
+
+        coordinator.edge(Action::Dictation, true).await.expect("capture starts");
+        let status = coordinator.edge(Action::Dictation, false).await.expect("release accepted");
+        assert_eq!(status.phase, Phase::AwaitingSecondTap);
+
+        assert_eq!(wait_for_idle(&coordinator).await.last_error, None);
+        assert_eq!(*runtime.calls.lock().await, ["start:Dictation", "discard"]);
+    }
+
+    #[tokio::test]
+    async fn failed_discard_after_a_quick_tap_is_observable_and_returns_to_idle() {
+        let runtime = Arc::new(ScriptedRuntime {
+            fail_discard: true,
+            ..ScriptedRuntime::default()
+        });
+        let coordinator = Coordinator::with_config(
+            runtime.clone(),
+            SessionConfig {
+                hold_threshold_ms: 60_000,
+                double_tap_window_ms: 20,
+            },
+        );
+
+        coordinator.edge(Action::Dictation, true).await.expect("capture starts");
+        coordinator.edge(Action::Dictation, false).await.expect("release accepted");
+
+        let status = wait_for_idle(&coordinator).await;
+        assert_eq!(status.last_error.as_deref(), Some("capture did not stop"));
+        coordinator
+            .edge(Action::Dictation, true)
+            .await
+            .expect("the next press starts a new capture");
+    }
+
+    #[tokio::test]
+    async fn cancel_discards_an_active_capture() {
+        let runtime = Arc::new(ScriptedRuntime::default());
+        let coordinator = Coordinator::with_config(runtime.clone(), QUICK_CONFIG);
+
+        coordinator.edge(Action::Command, true).await.expect("capture starts");
+        let status = coordinator.cancel().await.expect("cancel succeeds");
+
+        assert_eq!(status.phase, Phase::Idle);
+        assert_eq!(*runtime.calls.lock().await, ["start:Command", "discard"]);
+    }
+
     #[tokio::test]
     async fn subscribers_observe_recording_state() {
         let coordinator = Coordinator::new(Arc::new(RecordingRuntime::default()));

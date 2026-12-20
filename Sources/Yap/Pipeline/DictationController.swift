@@ -160,8 +160,7 @@ final class DictationController {
                 await MainActor.run {
                     self.processing = false
                     self.overlay.hide()
-                    let out = OutputPolisher.stripPreamble(result).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !out.isEmpty { TextInserter.insert(out) }
+                    if let out = DictationPipeline.finalizeCommand(result) { TextInserter.insert(out) }
                 }
             } catch {
                 Log.error("Command mode failed: \(error)")
@@ -189,20 +188,19 @@ final class DictationController {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let transcript = try await transcriber.transcribe(audio, sampleRate: rate)
-                let cleaned = try await cleaner.clean(transcript, context: ctx, intensity: intensity)
+                let cleaned = try await DictationPipeline.transcribeAndClean(
+                    audio, sampleRate: rate, transcriber: transcriber, cleaner: cleaner,
+                    context: ctx, intensity: intensity)
                 await MainActor.run {
                     self.processing = false
                     self.overlay.hide()
-                    var polished = OutputPolisher.stripPreamble(cleaned)
-                    if self.settings.trimCourtesy { polished = OutputPolisher.trimCourtesy(polished) }
-                    let trimmed = polished.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        Log.info("Empty transcript — nothing to insert.")
-                    } else {
-                        let final = SnippetStore.shared.apply(to: trimmed)
+                    if let final = DictationPipeline.finalize(
+                        cleaned, trimCourtesy: self.settings.trimCourtesy,
+                        expandSnippets: SnippetStore.shared.apply(to:)) {
                         TextInserter.insert(final)
                         HistoryStore.shared.add(text: final, appName: ctx.appName)
+                    } else {
+                        Log.info("Empty transcript — nothing to insert.")
                     }
                 }
             } catch {

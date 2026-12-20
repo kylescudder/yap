@@ -26,3 +26,36 @@ StatusNotifier menu adapter.
 production `PKGBUILD` consumes an immutable checksummed GitHub archive, keeps CUDA optional, and
 installs all three user services. The disposable feasibility probe remains under `Prototypes/` and
 is not packaged.
+
+## Tests
+
+`cargo test --locked --workspace --manifest-path Linux/Cargo.toml` runs the unit tests for the
+session machine, store, output policy, and process adapters.
+
+The end-to-end suite drives the built daemon:
+
+```sh
+cargo build --locked --bins --manifest-path Linux/Cargo.toml
+dbus-run-session -- python3 Linux/e2e/run.py
+```
+
+Each test starts the real `yapd` on a private session bus with throwaway XDG directories and sends
+hotkey edges through the real `yapctl`. The daemon's `PATH` contains only the stand-ins in
+`e2e/fake_tool.py`, which replace the external programs it launches: `pw-record`, the
+`whisper-server` and `llama-server` loopback servers, `wtype`, `wl-copy`/`wl-paste`, and `hyprctl`.
+The journeys cover hold, quick-tap cancel, hands-free, and Command Mode dictation, plus cleanup,
+snippet expansion, insertion and its clipboard fallback, history persistence, and capture,
+model, transcription, and insertion failures. No microphone, model, compositor, or real clipboard
+is used, so real speech recognition, language-model quality, and insertion into real applications
+remain manual release checks (see [PARITY.md](PARITY.md)).
+
+The model servers use fixed loopback ports 19401 and 19402. Stop a running daemon
+(`systemctl --user stop yap.service`) before running the suite locally; the tests fail with that
+message if the ports are busy.
+
+`run.py` fails if any test fails, is skipped, or if fewer tests ran than its `MINIMUM_TESTS`
+floor. `e2e/test_guard.py hygiene` rejects committed ignored, skipped, or placeholder tests and
+end-to-end tests outside a `*_journey.py` file. `e2e/test_guard.py cargo-count` enforces a floor on
+passing Rust tests and fails unless every `#[test]` under `crates/` ran, so a new test is checked
+without editing the floor. Raise the floors occasionally to the current counts. Pull requests run all of this in the **E2E** job and upload per-test daemon and
+stand-in logs.

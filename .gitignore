@@ -1,7 +1,6 @@
 # SwiftPM
 .build/
 .swiftpm/
-Package.resolved
 
 # Build output
 build/
@@ -25,3 +24,4 @@ Models/
 
 # Temp debug log
 yap-debug.log
+artifacts/

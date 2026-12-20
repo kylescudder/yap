@@ -1,0 +1,78 @@
+name: CI (macOS)
+
+on:
+  pull_request:
+    paths:
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - '.github/workflows/macos-tests.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - '.github/workflows/macos-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Check (macOS)
+    # Same image as the release job: the app needs the macOS 26 SDK (Foundation Models).
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check committed tests are not skipped
+        run: |
+          if grep -rnE 'XCTSkip|XCTExpectFailure' Tests/; then
+            echo '::error::Committed macOS tests must not be skipped or expected to fail.'
+            exit 1
+          fi
+      - name: Build and run the unit tests
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/macos
+          # Build exactly the committed Package.resolved; fails if it no longer satisfies Package.swift.
+          swift test --force-resolved-versions 2>&1 | tee artifacts/macos/swift-test.log
+      - name: Check no tests were lost or skipped
+        env:
+          MINIMUM_TESTS: '26'
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+          log = open("artifacts/macos/swift-test.log", encoding="utf-8", errors="replace").read()
+          runs = re.findall(r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?", log)
+          if not runs:
+              sys.exit("no XCTest summary found")
+          ran, skipped, failed = (int(value or 0) for value in runs[-1])
+          minimum = int(os.environ["MINIMUM_TESTS"])
+          # Every XCTest method under Tests/ must run, so a file outside the test target is caught.
+          declared = sum(
+              len(re.findall(r"^\s*func test\w*\(\)", path.read_text(encoding="utf-8"), re.MULTILINE))
+              for path in pathlib.Path("Tests").rglob("*.swift")
+          )
+          print(f"swift test: {ran} ran, {failed} failed, {skipped} skipped (minimum {minimum}, declared {declared})")
+          if failed or skipped or ran < minimum or ran != declared:
+              sys.exit("macOS test coverage check failed")
+          PY
+      - name: Save the test log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-test-log
+          retention-days: 7
+          path: artifacts/macos/

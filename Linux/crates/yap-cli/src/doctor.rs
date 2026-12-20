@@ -138,7 +138,7 @@ impl<S: System> Doctor<S> {
                 "architecture",
                 CheckStatus::Blocked,
                 "CPU architecture",
-                format!("{architecture} is not supported by the first Arch package"),
+                format!("{architecture} is not supported by the current Linux build"),
             )
         }
     }
@@ -258,31 +258,21 @@ impl<S: System> Doctor<S> {
     }
 
     fn transcriber(&self) -> Check {
-        if !self.system.command_exists("whisper-server") {
-            return check(
+        if self.system.command_exists("whisper-server") {
+            check(
+                "transcriber",
+                CheckStatus::Pass,
+                "Transcription runtime",
+                "whisper.cpp server is available on PATH".to_owned(),
+            )
+        } else {
+            check(
                 "transcriber",
                 CheckStatus::Blocked,
                 "Transcription runtime",
-                "whisper.cpp runtime is missing; reinstall the Yap package dependencies".to_owned(),
-            );
+                "whisper-server is missing; reinstall the Yap package dependencies".to_owned(),
+            )
         }
-
-        if self.system.run("pacman", &["-Q", "ggml-cpu"]).is_err() {
-            return check(
-                "transcriber",
-                CheckStatus::Blocked,
-                "Transcription runtime",
-                "ggml-cpu is missing; whisper.cpp requires the CPU backend even when CUDA is enabled"
-                    .to_owned(),
-            );
-        }
-
-        check(
-            "transcriber",
-            CheckStatus::Pass,
-            "Transcription runtime",
-            "whisper.cpp runtime and required CPU backend are installed".to_owned(),
-        )
     }
 
     fn insertion(&self) -> Check {
@@ -333,36 +323,52 @@ impl<S: System> Doctor<S> {
     }
 
     fn acceleration(&self) -> Check {
-        match self.system.run(
+        let backend = self
+            .system
+            .environment("YAP_WHISPER_BACKEND")
+            .unwrap_or_else(|| "cpu".to_owned());
+
+        let gpu = self.system.run(
             "nvidia-smi",
             &[
                 "--query-gpu=name,driver_version,memory.total",
                 "--format=csv,noheader",
             ],
-        ) {
-            Ok(gpu) if self.system.run("pacman", &["-Q", "ggml-cuda"]).is_ok() => check(
+        );
+
+        match (backend.as_str(), gpu) {
+            ("cuda", Ok(gpu)) => check(
                 "acceleration",
                 CheckStatus::Pass,
                 "Inference acceleration",
                 format!(
-                    "{}; ggml CUDA backend is installed",
+                    "{}; CUDA acceleration is enabled",
                     gpu.lines().next().unwrap_or("NVIDIA GPU detected")
                 ),
             ),
-            Ok(gpu) => check(
+
+            ("cuda", Err(_)) => check(
                 "acceleration",
-                CheckStatus::Warning,
+                CheckStatus::Blocked,
+                "Inference acceleration",
+                "Yap was packaged with CUDA support, but no NVIDIA runtime is available".to_owned(),
+            ),
+
+            (_, Ok(gpu)) => check(
+                "acceleration",
+                CheckStatus::Pass,
                 "Inference acceleration",
                 format!(
-                    "{}; ggml-cuda is missing, so Yap will use CPU fallback",
+                    "{}; CPU inference is available; CUDA is not enabled in this package",
                     gpu.lines().next().unwrap_or("NVIDIA GPU detected")
                 ),
             ),
-            Err(_) => check(
+
+            (_, Err(_)) => check(
                 "acceleration",
-                CheckStatus::Warning,
+                CheckStatus::Pass,
                 "Inference acceleration",
-                "no NVIDIA runtime detected; Yap will use its CPU fallback".to_owned(),
+                "CPU inference is available".to_owned(),
             ),
         }
     }
@@ -489,14 +495,6 @@ mod tests {
                     ("wl-copy".to_owned(), Ok(String::new())),
                     ("wl-paste".to_owned(), Ok(String::new())),
                     ("nvidia-smi".to_owned(), Ok("RTX 3080".to_owned())),
-                    (
-                        "pacman -Q ggml-cpu".to_owned(),
-                        Ok("ggml-cpu 0.20.0".to_owned()),
-                    ),
-                    (
-                        "pacman -Q ggml-cuda".to_owned(),
-                        Ok("ggml-cuda 0.20.0".to_owned()),
-                    ),
                 ]),
                 paths: Vec::new(),
             }
@@ -552,9 +550,9 @@ mod tests {
     }
 
     #[test]
-    fn missing_cpu_backend_blocks_transcription_even_with_cuda() {
+    fn missing_whisper_server_blocks_transcription() {
         let mut system = FakeSystem::compatible();
-        system.commands.remove("pacman -Q ggml-cpu");
+        system.commands.remove("whisper-server");
 
         let report = Doctor::new(system).run();
         let transcriber = report
@@ -568,23 +566,93 @@ mod tests {
     }
 
     #[test]
-    fn cpu_fallback_is_degraded_but_not_blocked() {
+    fn health_checks_do_not_require_an_arch_package_manager() {
+        let report = Doctor::new(FakeSystem::compatible()).run();
+        let transcriber = report
+            .checks
+            .iter()
+            .find(|check| check.id == "transcriber")
+            .unwrap();
+
+        assert_eq!(transcriber.status, CheckStatus::Pass);
+        assert!(!transcriber.detail.contains("pacman"));
+        assert!(!transcriber.detail.contains("ggml-cpu"));
+    }
+
+    #[test]
+    fn cpu_inference_is_healthy_without_nvidia() {
         let mut system = FakeSystem::compatible();
         system.commands.remove("nvidia-smi");
+
         system.paths.push(
             "/home/test/.local/share/yap/models/large-v3-turbo-q5_0/394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2/ggml-large-v3-turbo-q5_0.bin"
                 .to_owned(),
         );
-        system.paths.push(
-            format!(
-                "/home/test/.local/share/yap/models/{}/{}/{}",
-                model::CLEANUP_MODEL_NAME,
-                model::CLEANUP_MODEL_SHA256,
-                model::CLEANUP_MODEL_FILE_NAME
-            ),
-        );
+
+        system.paths.push(format!(
+            "/home/test/.local/share/yap/models/{}/{}/{}",
+            model::CLEANUP_MODEL_NAME,
+            model::CLEANUP_MODEL_SHA256,
+            model::CLEANUP_MODEL_FILE_NAME
+        ));
+
         let report = Doctor::new(system).run();
-        assert_eq!(report.compatibility, Compatibility::Degraded);
+
+        assert_eq!(report.compatibility, Compatibility::Ready);
+    }
+
+    #[test]
+    fn cuda_backend_is_reported_as_healthy_when_nvidia_is_available() {
+        let mut system = FakeSystem::compatible();
+
+        system
+            .environment
+            .insert("YAP_WHISPER_BACKEND".to_owned(), "cuda".to_owned());
+
+        system.paths.push(
+            "/home/test/.local/share/yap/models/large-v3-turbo-q5_0/394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2/ggml-large-v3-turbo-q5_0.bin"
+                .to_owned(),
+        );
+
+        system.paths.push(format!(
+            "/home/test/.local/share/yap/models/{}/{}/{}",
+            model::CLEANUP_MODEL_NAME,
+            model::CLEANUP_MODEL_SHA256,
+            model::CLEANUP_MODEL_FILE_NAME
+        ));
+
+        let report = Doctor::new(system).run();
+
+        let acceleration = report
+            .checks
+            .iter()
+            .find(|check| check.id == "acceleration")
+            .unwrap();
+
+        assert_eq!(report.compatibility, Compatibility::Ready);
+        assert_eq!(acceleration.status, CheckStatus::Pass);
+        assert!(acceleration.detail.contains("CUDA acceleration is enabled"));
+    }
+
+    #[test]
+    fn cuda_backend_without_nvidia_is_blocked() {
+        let mut system = FakeSystem::compatible();
+
+        system
+            .environment
+            .insert("YAP_WHISPER_BACKEND".to_owned(), "cuda".to_owned());
+
+        system.commands.remove("nvidia-smi");
+
+        let report = Doctor::new(system).run();
+
+        let acceleration = report
+            .checks
+            .iter()
+            .find(|check| check.id == "acceleration")
+            .unwrap();
+
+        assert_eq!(acceleration.status, CheckStatus::Blocked);
     }
 
     #[test]

@@ -19,6 +19,11 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/Yap"
-        )
+        ),
+        .testTarget(
+            name: "YapTests",
+            dependencies: ["Yap"],
+            path: "Tests/YapTests"
+        ),
     ]
 )

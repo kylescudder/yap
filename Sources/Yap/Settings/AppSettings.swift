@@ -33,7 +33,7 @@ enum CleanupIntensity: String, CaseIterable, Identifiable {
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     @Published var cleanupIntensity: CleanupIntensity {
         didSet { defaults.set(cleanupIntensity.rawValue, forKey: Keys.intensity) }
@@ -66,7 +66,13 @@ final class AppSettings: ObservableObject {
         static let trimCourtesy = "trimCourtesy"
     }
 
-    private init() {
+    private convenience init() {
+        self.init(defaults: .standard)
+    }
+
+    /// Reads preferences from `defaults`. `shared` uses the standard domain; tests use a suite.
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
         cleanupIntensity = CleanupIntensity(rawValue: defaults.string(forKey: Keys.intensity) ?? "") ?? .medium
         pushToTalkKey = AppSettings.loadBinding(defaults, Keys.pushToTalkKey) ?? .pushToTalkDefault
         commandKey = AppSettings.loadBinding(defaults, Keys.commandKey) ?? .commandDefault
